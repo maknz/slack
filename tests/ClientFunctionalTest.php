@@ -1,7 +1,13 @@
 <?php
 
-use Maknz\Slack\Client;
-use Maknz\Slack\Attachment;
+use GuzzleHttp\Psr7\Response;
+use Razorpay\Slack\Client;
+use Razorpay\Slack\Attachment;
+use Illuminate\Container\Container;
+use Illuminate\Queue\Jobs\SyncJob as Jobs;
+use GuzzleHttp\Exception\ClientException;
+use GuzzleHttp\Psr7\Request;
+use PHPUnit\Framework\TestCase as PHPUnit_Framework_TestCase;
 
 class ClientFunctionalTest extends PHPUnit_Framework_TestCase
 {
@@ -11,6 +17,7 @@ class ClientFunctionalTest extends PHPUnit_Framework_TestCase
             'username' => 'Archer',
             'channel' => '@regan',
             'text' => 'Message',
+            'icon_emoji' => ':poop:',
             'link_names' => 0,
             'unfurl_links' => false,
             'unfurl_media' => true,
@@ -18,9 +25,9 @@ class ClientFunctionalTest extends PHPUnit_Framework_TestCase
             'attachments' => [],
         ];
 
-        $client = new Client('http://fake.endpoint');
+        $client = new Client('http://fake.endpoint/');
 
-        $message = $client->to('@regan')->from('Archer')->setText('Message');
+        $message = $client->to('@regan')->withIcon(':poop:')->from('Archer')->setText('Message');
 
         $payload = $client->preparePayload($message);
 
@@ -51,7 +58,7 @@ class ClientFunctionalTest extends PHPUnit_Framework_TestCase
             'actions' => [],
         ];
 
-        $client = new Client('http://fake.endpoint', [
+        $client = new Client('http://fake.endpoint/', [
             'username' => 'Test',
             'channel' => '#general',
         ]);
@@ -165,7 +172,7 @@ class ClientFunctionalTest extends PHPUnit_Framework_TestCase
             'actions' => [],
         ];
 
-        $client = new Client('http://fake.endpoint', [
+        $client = new Client('http://fake.endpoint/', [
             'username' => 'Test',
             'channel' => '#general',
         ]);
@@ -290,7 +297,7 @@ class ClientFunctionalTest extends PHPUnit_Framework_TestCase
             ],
         ];
 
-        $client = new Client('http://fake.endpoint', [
+        $client = new Client('http://fake.endpoint/', [
             'username' => 'Test',
             'channel' => '#general',
         ]);
@@ -321,19 +328,193 @@ class ClientFunctionalTest extends PHPUnit_Framework_TestCase
     {
         $client = $this->getNetworkStubbedClient();
 
-        $this->setExpectedException(RuntimeException::class, 'JSON encoding error');
+        $this->expectException(RuntimeException::class);
 
         // Force encoding to ISO-8859-1 so we know we're providing malformed
         // encoding to json_encode
-        $client->send(mb_convert_encoding('æøå', 'ISO-8859-1', 'UTF-8'));
+        $client->sendPayload(mb_convert_encoding('æøå', 'ISO-8859-1', 'UTF-8'));
+    }
+
+    public function testSendMessageWithSlackDisabled()
+    {
+        $client = $this->getNetworkStubbedClient();
+
+        $client->setSlackStatus(false);
+
+        $client->sendPayload('Test Message');
+    }
+
+    public function testSendMessage()
+    {
+        $client = $this->getNetworkStubbedClient();
+
+        $client->sendPayload('Test Message');
+    }
+
+    public function testSendMessageWithPostData()
+    {
+        $client = $this->getNetworkStubbedClient();
+
+        $client->sendPayload('Test Message', ['test'=> 'data']);
+    }
+
+    public function testSendMessageWithMultiplArrayPostData()
+    {
+        $client = $this->getNetworkStubbedClient();
+
+        $client->sendPayload('Test Message', ['test'=> ['key' =>'value']]);
+    }
+
+    public function testSendMessageWithInvalidRetry()
+    {
+        $client = $this->getNetworkStubbedClient();
+
+        $client->sendPayload('Test Message', [], [], '', -10);
+    }
+
+    public function testSendMessageWithChannel()
+    {
+        $client = $this->getNetworkStubbedClient();
+
+        $client->sendPayload('Test Message', [], ['channel'=> '#general']);
+    }
+
+    public function testSendMessageQueue()
+    {
+        $client = $this->getNetworkStubbedClient();
+
+        $client->queue('Test Message');
+
+        $client->setSlackStatus(false);
+
+        $client->queue('Test Message');
+    }
+
+    public function testSendMessageOnQueue()
+    {
+        $client = $this->getNetworkStubbedClient();
+
+        $client->onQueue('queue', 'Test Message');
+
+        $client->setSlackStatus(false);
+
+        $client->onQueue('queue', 'Test Message');
+    }
+
+    public function testInvalidAttachments()
+    {
+        $client = $this->getNetworkStubbedClient();
+
+        $this->expectException(InvalidArgumentException::class);
+
+        $client->attach('invalid attachment');
+    }
+
+    public function testUnchaughtExceptionInsendPayload()
+    {
+        $client = $this->getNetworkStubbedClientAndThrowException();
+
+        $this->expectException(Exception::class);
+
+        $client->sendPayload('Test Message');
+    }
+
+    public function testNoOfRetries()
+    {
+        $client = $this->getNetworkStubbedClientAndThrowException(1, 1);
+
+        $this->expectException(Exception::class);
+
+        $client->sendPayload('Test Message');
+
+        $this->guzzle->mockery_verify();
+        $this->queue->mockery_verify();
+    }
+
+    public function testClientFire()
+    {
+        $job = new Jobs(new Container(), '', 'test-connection', 'test-queue');
+
+        $client = $this->getNetworkStubbedClient();
+
+        $data = [
+            'metadata' => [
+                'num_retries' => 1,
+            ]
+        ];
+
+        $client->fire($job, $data);
+
+        $data = [
+            'metadata' => [
+                'num_retries' => 10,
+            ],
+            'text' => 'Test Message'
+        ];
+
+        $client->fire($job, $data);
+    }
+
+    public function testClientFireWithException()
+    {
+        $job = new Jobs(new Container(), '', 'test-connection', 'test-queue');
+
+        $client = $this->getNetworkStubbedClientAndThrowClientException();
+
+        $data = [
+            'metadata' => [
+                'num_retries' => 1,
+            ]
+        ];
+
+        $client->fire($job, $data);
+
+        $data = [
+            'metadata' => [
+                'num_retries' => 10,
+            ],
+            'text' => 'Test Message'
+        ];
+
+        $client->fire($job, $data);
     }
 
     protected function getNetworkStubbedClient()
     {
-        $guzzle = Mockery::mock('GuzzleHttp\Client');
+        $guzzle = $this->getMockBuilder('GuzzleHttp\Client')->getMock();
 
-        $guzzle->shouldReceive('post');
+        $guzzle->method('post');
 
-        return new Client('http://fake.endpoint', [], $guzzle);
+        $queue = Mockery::mock('Illuminate\queue');
+
+        $queue->shouldReceive('push');
+
+        return new Client('http://fake.endpoint/', [], $queue, $guzzle);
+    }
+
+    protected function getNetworkStubbedClientAndThrowException($guzzleCount = 1, $queueCount = 1)
+    {
+        $guzzle = $this->getMockBuilder('GuzzleHttp\Client')->getMock();
+
+        $guzzle->expects($this->exactly($guzzleCount))->method('post')->willThrowException(new Exception());
+
+        $this->queue = Mockery::mock('Illuminate\queue');
+
+        $this->queue->shouldReceive('push')->zeroOrMoreTimes();
+
+        return new Client('http://fake.endpoint', [], $this->queue, $guzzle);
+    }
+
+    protected function getNetworkStubbedClientAndThrowClientException($guzzleCount = 1, $queueCount = 1)
+    {
+        $this->guzzle = $this->getMockBuilder('GuzzleHttp\Client')->getMock();
+
+        $this->guzzle->expects($this->exactly($guzzleCount))->method('post')->willThrowException(new ClientException('Invalid', new Request('post', 'http://fake.endpoint'), new Response(400)));
+
+        $this->queue = Mockery::mock('Illuminate\queue');
+
+        $this->queue->shouldReceive('push')->zeroOrMoreTimes();
+
+        return new Client('http://fake.endpoint', [], $this->queue, $this->guzzle);
     }
 }

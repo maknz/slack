@@ -1,13 +1,14 @@
 <?php
 
-use Maknz\Slack\Message;
-use Maknz\Slack\Attachment;
+use Razorpay\Slack\Message;
+use Razorpay\Slack\Attachment;
+use PHPUnit\Framework\TestCase as PHPUnit_Framework_TestCase;
 
 class MessageUnitTest extends PHPUnit_Framework_TestCase
 {
     public function testInstantiation()
     {
-        $this->assertInstanceOf('Maknz\Slack\Message', $this->getMessage());
+        $this->assertInstanceOf('Razorpay\Slack\Message', $this->getMessage());
     }
 
     public function testSetText()
@@ -169,6 +170,19 @@ class MessageUnitTest extends PHPUnit_Framework_TestCase
         $this->assertEquals(':ghost:', $message->getIcon());
     }
 
+    public function testSetMarkdown()
+    {
+        $message = $this->getMessage();
+
+        $message->enableMarkdown();
+
+        $this->assertEquals(true, $message->getAllowMarkdown());
+
+        $message->disableMarkdown();
+
+        $this->assertEquals(false, $message->getAllowMarkdown());
+    }
+
     public function testSetIconToUrl()
     {
         $message = $this->getMessage();
@@ -182,6 +196,6 @@ class MessageUnitTest extends PHPUnit_Framework_TestCase
 
     protected function getMessage()
     {
-        return new Message(Mockery::mock('Maknz\Slack\Client'));
+        return new Message(Mockery::mock('Razorpay\Slack\Client'));
     }
 }

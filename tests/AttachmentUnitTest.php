@@ -1,8 +1,10 @@
 <?php
 
-use Maknz\Slack\Attachment;
-use Maknz\Slack\AttachmentAction;
-use Maknz\Slack\AttachmentField;
+use Razorpay\Slack\Attachment;
+use Razorpay\Slack\AttachmentAction;
+use Razorpay\Slack\AttachmentField;
+use Razorpay\Slack\ActionConfirmation;
+use PHPUnit\Framework\TestCase as PHPUnit_Framework_TestCase;
 
 class AttachmentUnitTest extends PHPUnit_Framework_TestCase
 {
@@ -220,6 +222,48 @@ class AttachmentUnitTest extends PHPUnit_Framework_TestCase
         $this->assertSame('Text 1', $actions[0]->getText());
     }
 
+    public function testInvalidAction()
+    {
+        $ac = new AttachmentAction([
+            'name' => 'Name 1',
+            'text' => 'Text 1',
+            'style' => 'default',
+            'type' => 'button',
+            'value' => 'Value 1',
+            'confirm' => [
+                'title' => 'Title 1',
+                'text' => 'Text 1',
+                'ok_text' => 'OK Text 1',
+                'dismiss_text' => 'Dismiss Text 1',
+            ],
+        ]);
+
+        $this->expectException(InvalidArgumentException::class);
+
+        $ac->setConfirm('Invalid');
+    }
+
+    public function testActionConfirmationObject()
+    {
+        $ac = new AttachmentAction([
+            'name' => 'Name 1',
+            'text' => 'Text 1',
+            'style' => 'default',
+            'type' => 'button',
+            'value' => 'Value 1',
+            'confirm' => [
+                'title' => 'Title 1',
+                'text' => 'Text 1',
+                'ok_text' => 'OK Text 1',
+                'dismiss_text' => 'Dismiss Text 1',
+            ],
+        ]);
+
+        $acc = new ActionConfirmation([]);
+
+        $ac->setConfirm($acc);
+    }
+
     public function testAddActionAsObject()
     {
         $a = new Attachment([
@@ -314,5 +358,29 @@ class AttachmentUnitTest extends PHPUnit_Framework_TestCase
         $a->setFields([]);
 
         $this->assertSame(0, count($a->getFields()));
+    }
+
+    public function testInvalidAttachmentField()
+    {
+        $a = new Attachment([
+            'fallback' => 'Fallback',
+            'text'     => 'Text',
+        ]);
+
+        $this->expectException(InvalidArgumentException::class);
+
+        $a->addField('Invalid');
+    }
+
+    public function testInvalidAddAction()
+    {
+        $a = new Attachment([
+            'fallback' => 'Fallback',
+            'text'     => 'Text',
+        ]);
+
+        $this->expectException(InvalidArgumentException::class);
+
+        $a->addAction('Invalid');
     }
 }

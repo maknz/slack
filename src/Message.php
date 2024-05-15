@@ -1,6 +1,6 @@
 <?php
 
-namespace Maknz\Slack;
+namespace Razorpay\Slack;
 
 use InvalidArgumentException;
 
@@ -10,7 +10,7 @@ class Message
      * Reference to the Slack client responsible for sending
      * the message.
      *
-     * @var \Maknz\Slack\Client
+     * @var \Razorpay\Slack\Client
      */
     protected $client;
 
@@ -73,19 +73,24 @@ class Message
     protected $attachments = [];
 
     /**
+     *
      * @var string
      */
     const ICON_TYPE_URL = 'icon_url';
 
     /**
+     *
      * @var string
      */
     const ICON_TYPE_EMOJI = 'icon_emoji';
 
+    const MAX_RETRY_ATTEMPTS = 10;
+
     /**
      * Instantiate a new Message.
      *
-     * @param \Maknz\Slack\Client $client
+     * @param \Razorpay\Slack\Client $client
+     *
      * @return void
      */
     public function __construct(Client $client)
@@ -344,7 +349,7 @@ class Message
             return $this;
         }
 
-        throw new InvalidArgumentException('Attachment must be an instance of Maknz\\Slack\\Attachment or a keyed array');
+        throw new InvalidArgumentException('Attachment must be an instance of Razorpay\\Slack\\Attachment or a keyed array');
     }
 
     /**
@@ -387,19 +392,266 @@ class Message
     }
 
     /**
-     * Send the message.
+     * Send the message
+     * We try to attempt to send the message MAX_RETRY_ATTEMPTS times. If it fails,
+     * we will push the message into the queue. Another implementation could be
+     * a blocking implementation where the number of retries and the wait timeout could
+     * be specified through the method call. We are not going ahead with that at this
+     * point since it might end up blocking. We are also not waiting before retry for
+     * the same reason.
      *
-     * @param string $text The text to send
+     * @param string  $text       The text to send
+     * @param integer $numRetries Number of retry attempts for sending the message
+     *
      * @return void
      */
-    public function send($text = null)
+    protected function sendMessage(
+        $numRetries = self::MAX_RETRY_ATTEMPTS,
+        $queue = null)
     {
-        if ($text) {
-            $this->setText($text);
+        $isMessageSent = false;
+
+        $numAttempts = 0;
+
+        while (($numAttempts <= $numRetries) and
+               ($isMessageSent === false))
+        {
+            try
+            {
+                $this->client->sendMessage($this);
+
+                $isMessageSent = true;
+            }
+            catch(\RuntimeException $e)
+            {
+                throw $e;
+            }
+            catch(\Exception $e)
+            {
+            }
+
+            $numAttempts += 1;
         }
 
-        $this->client->sendMessage($this);
+        // push it into the queue
+        if ($isMessageSent === false)
+        {
+            $this->queueMessage($numRetries, $queue);
+        }
+    }
 
-        return $this;
+    /**
+     * Queue the message
+     *
+     * @param string  $text       The text to send
+     * @param integer $numRetries The number of times to retry on failure
+     *
+     * @return void
+     */
+    protected function queueMessage(
+        $numRetries = self::MAX_RETRY_ATTEMPTS,
+        $queue = null)
+    {
+        $this->client->queueMessage($this, $numRetries, $queue);
+    }
+
+    /**
+    * @param string $headline headline
+    * @param array  $postData postData
+    * @param string $pretext  pretext
+    *
+    * @return $data
+    */
+    protected function buildMessage($headline, array $postData, $pretext, array $settings)
+    {
+        // Fallback text for plaintext clients, like IRC
+        $data = [
+            'fallback' => $headline.'\n',
+            'fields'   => [],
+            'pretext' => $pretext,
+        ];
+
+        // If our data is nested, we need to flatten it
+        $postData = $this->flattenArray($postData);
+
+        // attach for all extra fields
+        foreach ($postData as $key => $value)
+        {
+            //  Fallback text for plaintext clients, like IRC
+            $data['fallback'] .= $key . ': ' . $value . '\n';
+
+            // TODO : fix this $settings is undefined
+            $data['color'] = isset($settings['color']) ? $settings['color'] : 'good';
+
+            $data['fields'][] = [
+                'title' => $key,
+                'value' => $value,
+                'short' => true,
+            ];
+        }
+
+        return $data;
+    }
+
+    /**
+    * @param string $headline headline/title of the message as appearing on the channel.
+    * @param array $postData actual post data
+    * @param array $settings post meta data - username, icon etc
+    * @param string $pretext
+    * @param bool $asQueue boolean to determine whether the message is to be queued or sent immediately
+    * @param integer $numRetries maximum number of times to retry sending the message.
+    * @param string  $queue Queue on which message has to be sent
+    */
+    protected function messageHandler(
+        $headline,
+        array $postData,
+        array $settings = [],
+        $pretext = '',
+        $asQueue = true,
+        $numRetries = self::MAX_RETRY_ATTEMPTS,
+        $queue = null)
+    {
+        $data = $this->buildMessage($headline, $postData, $pretext, $settings);
+
+        $settings['username'] = isset($settings['username']) ? $settings['username'] : null;
+
+        $settings['icon']     = isset($settings['icon']) ? $settings['icon'] : null;
+
+        if (isset($settings['channel']))
+        {
+            $this->to($settings['channel'])
+                ->from($settings['username'])
+                ->withIcon($settings['icon'])
+                ->attach($data);
+        }
+        else
+        {
+            $this->attach($data);
+        }
+
+        // check for malicious calls.
+        if ($numRetries <= 0)
+        {
+            $numRetries = self::MAX_RETRY_ATTEMPTS;
+        }
+
+        if ($headline)
+        {
+            $this->setText($headline);
+        }
+
+        if ($asQueue === true)
+        {
+            $this->queueMessage($numRetries, $queue);
+        }
+        else
+        {
+            $this->sendMessage($numRetries, $queue);
+        }
+    }
+
+    /**
+     * Queue the message for delivery later
+     *
+     * @param string  $headline        headline of the message as appearing on channel
+     * @param array   $postData   Actual post data
+     * @param array   $settings   Post meta data - username, icon etc
+     * @param string  $pretext    Pretext
+     * @param integer $numRetries The maximum no of times to retry sending msg
+     * @param string  $queue      Queue to be used
+     *
+     * @return void
+     */
+    public function queue(
+        $headline,
+        array $postData = [],
+        array $settings = [],
+        $pretext = '',
+        $numRetries = self::MAX_RETRY_ATTEMPTS,
+        $queue = null)
+    {
+        if ($this->client->getSlackStatus())
+        {
+            $this->messageHandler(
+                $headline,
+                $postData,
+                $settings,
+                $pretext,
+                true,
+                $numRetries,
+                $queue);
+        }
+    }
+
+    public function onQueue(
+        $queue,
+        $headline,
+        array $postData = [],
+        array $settings = [],
+        $pretext = '',
+        $numRetries = self::MAX_RETRY_ATTEMPTS)
+    {
+        $this->queue($headline, $postData, $settings, $pretext, $numRetries, $queue);
+    }
+
+    /**
+     * Send the message immediately
+     *
+     * @param string  $headline   headline/title of the message as appearing on the channel.
+     * @param array   $postData   actual post data
+     * @param array   $settings   post meta data - username, icon etc
+     * @param string  $pretext    pretext
+     * @param integer $numRetries the maximum number of times to retry sending the message.
+     *
+     * @return void
+     */
+    public function send(
+        $headline,
+        array $postData = [],
+        array $settings = [],
+        $pretext = '',
+        $numRetries = self::MAX_RETRY_ATTEMPTS)
+    {
+        if ($this->client->getSlackStatus())
+        {
+            return $this->messageHandler(
+                $headline, $postData, $settings,
+                $pretext, false, $numRetries);
+        }
+    }
+
+    /**
+     * Flatten multi dimensional array into a single dimensional array
+     *
+     * @param array  $array     array
+     * @param string $separator separator
+     * @param string $prefix    prefix
+     *
+     * @return array
+    */
+    protected function flattenArray($array, $separator = '.', $prefix = '')
+    {
+        $result = [];
+
+        foreach ($array as $key => $value)
+        {
+            $newKey = $prefix . (empty($prefix) ? '' : $separator) . $key;
+
+            if (is_array($value))
+            {
+                $result = array_merge(
+                    $result,
+                    $this->flattenArray(
+                        $value,
+                        $separator,
+                        $newKey));
+            }
+            else
+            {
+                $result[$newKey] = $value;
+            }
+        }
+
+        return $result;
     }
 }
